@@ -7,6 +7,116 @@ DB_PATH = os.path.abspath("../GreetingCardApp02/creative_hub.db")
 TEMPLATE_PATH = "src/gallery_template.html"
 OUT_DIR = "docs/exhibitions"
 
+# Track any mediums encountered that lack a defined guide
+missing_mediums = set()
+DEFAULT_GUIDE = "A traditional artistic medium valued for its unique texture, historical significance, and expressive qualities."
+
+MEDIUM_GUIDES = {
+    "watercolour": (
+        "Watercolour suspends finely ground pigments in a water-soluble gum arabic binder, "
+        "allowing the white of the paper to shine through translucent washes. Rooted in East Asian "
+        "ink-wash traditions and Renaissance manuscript illumination, it blossomed into an expressive "
+        "standalone art form during the 18th- and 19th-century British landscape movement."
+    ),
+    "oil on canvas": (
+        "Oil paint binds pigment in slow-drying oils such as linseed or walnut, enabling rich tonal "
+        "transitions, luminous glazes, and tactile impasto. Perfected in 15th-century Northern Europe, "
+        "it remains valued for its depth of colour and unhurried working time."
+    ),
+    "acrylics": (
+        "Acrylic paint uses pigment suspended in an acrylic polymer emulsion. Developed as an "
+        "artists' medium in the 20th century, it became popular for its quick drying time and "
+        "versatility: it can be applied in thin washes or opaque, textured layers."
+    ),
+    "chalk": (
+        "Chalk drawing uses a dry stick or powder to build marks, tone, and soft transitions on a "
+        "support such as paper. Artists have used natural chalks and related earth-based drawing "
+        "materials for centuries; modern chalks and pastels may combine pigment with a binder."
+    ),
+    "chalk & conte": (
+        "Chalk and Conté crayons combine soft, tonal marks with the firmer, more controlled line of "
+        "a compressed drawing stick. Nicolas-Jacques Conté developed the Conté crayon in the late "
+        "18th century; its compact form made it practical for both precise drawing and broad shading."
+    ),
+    "screenprint": (
+        "Screenprinting transfers ink through open areas of a mesh stencil onto paper or another "
+        "surface. Each colour is usually printed from a separate stencil, allowing crisp shapes and "
+        "layered colour. The process has roots in older stencil-printing traditions and became a "
+        "widely used fine-art technique in the 20th century."
+    ),
+    "etching": (
+        "Etching is an intaglio printmaking process. The artist draws through a protective ground "
+        "on a metal plate, then uses acid to bite the exposed lines into the plate. Ink held in those "
+        "recesses is transferred to damp paper under pressure; the technique has been used in Europe "
+        "since the 16th century."
+    ),
+    "pasted paper": (
+        "Pasted-paper work builds an image by arranging and adhering pieces of paper to a support. "
+        "Differences in colour, texture, edge, and overlap become part of the composition. This "
+        "approach is associated with collage and papiers collés, which artists developed as major "
+        "modern-art techniques in the early 20th century."
+    ),
+    "digital": (
+        "Digital art is made or developed with electronic tools such as computers, drawing tablets, "
+        "and creative software. Artists can emulate traditional materials or use editable layers, "
+        "colour adjustments, and other software-based techniques. It grew alongside computer graphics "
+        "and personal computing in the late 20th century and can be presented on screen or as a print."
+    ),
+}
+
+MEDIUM_ALIASES = {
+    "acrylic": "acrylics",
+    "acrylic paint": "acrylics",
+    "watercolor": "watercolour",
+    "chalk & conti": "chalk & conte",
+    "chalk and conti": "chalk & conte",
+    "chalk and conte": "chalk & conte",
+    "chalk & conté": "chalk & conte",
+    "screen print": "screenprint",
+    "screen printing": "screenprint",
+    "pasted papers": "pasted paper",
+    "digital art": "digital",
+    "digital painting": "digital",
+}
+
+def read_multiline(prompt):
+    print(f"{prompt} (enter END on its own line to finish):")
+    lines = []
+    while True:
+        line = input()
+        if line == "END":
+            return "\n".join(lines).strip()
+        lines.append(line)
+
+
+def get_existing_notes(conn, img_path):
+    row = conn.execute(
+        "SELECT notes FROM artworks WHERE file_path = ? ORDER BY rowid DESC LIMIT 1",
+        (os.path.abspath(img_path),),
+    ).fetchone()
+    return row[0] if row and row[0] else ""
+
+
+def collect_notes(existing_notes):
+    if not existing_notes:
+        return read_multiline("Personal notes")
+
+    print("\nPreviously saved personal notes:\n")
+    print(existing_notes)
+    while True:
+        choice = input(
+            "\n[K]eep, [R]eplace, or [A]ppend these personal notes? (default K): "
+        ).strip().casefold() or "k"
+        if choice == "k":
+            return existing_notes
+        if choice == "r":
+            return read_multiline("Replacement personal notes")
+        if choice == "a":
+            addition = read_multiline("Additional personal notes")
+            return f"{existing_notes.rstrip()}\n\n{addition.lstrip()}" if addition else existing_notes
+        print("Please enter K, R, or A.")
+
+
 def init_db(conn):
     conn.execute("""
         CREATE TABLE IF NOT EXISTS exhibitions (
@@ -94,11 +204,23 @@ def main():
         medium = input("  Medium (e.g. Oil on canvas): ").strip()
         dimensions = input("  Dimensions (e.g. 60 x 80 cm): ").strip()
         year = input("  Year: ").strip()
-        notes = input("  Learn more / artist notes: ").strip()
+        notes = collect_notes(get_existing_notes(conn, img_path))
+
+        raw_medium = medium.strip()
+        normalized_medium = " ".join(raw_medium.casefold().split())
+        canonical_medium = MEDIUM_ALIASES.get(normalized_medium, normalized_medium)
+        medium_guide = MEDIUM_GUIDES.get(canonical_medium)
+        if medium_guide is None:
+            if raw_medium:
+                missing_mediums.add(raw_medium)
+                medium_guide = DEFAULT_GUIDE
+            else:
+                medium_guide = ""
 
         items.append({
             "title": title,
             "medium": medium,
+            "medium_guide": medium_guide,
             "dimensions": dimensions,
             "year": year,
             "notes": notes,
@@ -110,6 +232,20 @@ def main():
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """, (title, os.path.abspath(img_path), notes, now, medium, dimensions, year, slug))
 
+    if missing_mediums:
+        log_filename = "missing_mediums.log"
+        with open(log_filename, "w", encoding="utf-8") as log_file:
+            log_file.write("Missing Medium Guides Log\n")
+            log_file.write("=========================\n\n")
+            for medium in sorted(missing_mediums):
+                log_file.write(f"- {medium}\n")
+
+        print("\n--- Build Warning ---")
+        print(f"Found {len(missing_mediums)} missing medium(s). Saved to '{log_filename}'.")
+    else:
+        print("\n--- Build Complete: All mediums successfully matched! ---")
+    
+    
     if not items:
         print("No artworks added. Exiting.")
         return
