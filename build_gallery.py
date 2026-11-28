@@ -1,11 +1,14 @@
 import base64, json, mimetypes, os, secrets, sqlite3
 from datetime import datetime, timezone
+from html import escape
+from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+BASE_DIR = Path(__file__).resolve().parent
 BASE_SHARE_URL = "https://dbfrnk.github.io/art-gallery"
-DB_PATH = os.path.abspath("../GreetingCardApp02/creative_hub.db")
-TEMPLATE_PATH = "src/gallery_template.html"
-OUT_DIR = "docs/exhibitions"
+DB_PATH = BASE_DIR.parent / "GreetingCardApp02" / "creative_hub.db"
+TEMPLATE_PATH = BASE_DIR / "src/gallery_template.html"
+OUT_DIR = BASE_DIR / "docs/exhibitions"
 
 # Track any mediums encountered that lack a defined guide
 missing_mediums = set()
@@ -62,6 +65,36 @@ MEDIUM_GUIDES = {
         "colour adjustments, and other software-based techniques. It grew alongside computer graphics "
         "and personal computing in the late 20th century and can be presented on screen or as a print."
     ),
+    "chalk & crayon": (
+        "Chalk and crayon drawings pair dry, powdery tonal shading with firmer, waxy or oil-based "
+        "marks on paper. Combining both materials lets an artist contrast soft atmospheric transitions "
+        "with crisp linear detail and richer surface texture. Artists have paired dry and greasy "
+        "drawing sticks for centuries to expand tonal range within a single sheet."
+    ),
+    "chalk, conte & collage": (
+        "This mixed-media approach combines dry chalk and firm Conté crayon drawing with adhered paper "
+        "elements on a single support. Drawn marks establish tone, line, and shadow while cut or torn "
+        "collage pieces introduce distinct edges, textures, and layered depth. It brings together "
+        "classical drawing materials with 20th-century collage techniques."
+    ),
+    "collotype": (
+        "Collotype is a fine-art photomechanical printing process that uses a light-sensitive gelatin "
+        "plate to reproduce continuous-tone images without a visible halftone screen. Invented by "
+        "Alphonse Poitevin in 1855, the hardened gelatin reticulation holds ink in subtle gradations "
+        "of density. It became prized for faithful art reproductions and fine photography editions."
+    ),
+    "oil crayon & acrylic": (
+        "Oil crayon and acrylic combine fast-drying water-based acrylic paint with rich, pigment-dense "
+        "oil-and-wax drawing sticks. Artists typically lay down fluid washes or opaque acrylic layers "
+        "first, then draw over the dry surface with oil crayon for bold line, texture, and resist "
+        "effects. This pairing became widely used in modern and contemporary mixed-media painting."
+    ),
+    "photo-etching": (
+        "Photo-etching transfers a photographic image onto a light-sensitive metal plate, which is "
+        "then etched in acid and inked like a traditional intaglio print. Developed in the 19th "
+        "century alongside early photography, it merges photographic detail with the velvety ink "
+        "depth and plate mark of hand-pulled etching."
+    ),
 }
 
 MEDIUM_ALIASES = {
@@ -72,11 +105,21 @@ MEDIUM_ALIASES = {
     "chalk and conti": "chalk & conte",
     "chalk and conte": "chalk & conte",
     "chalk & conté": "chalk & conte",
+    "chalkk and conte": "chalk & conte",
+    "chalk & conte crayon": "chalk & conte",
+    "chalk and conte crayon": "chalk & conte",
+    "chalk and crayon": "chalk & crayon",
+    "chalk conte and collage": "chalk, conte & collage",
+    "copper plate etching": "etching",
     "screen print": "screenprint",
     "screen printing": "screenprint",
     "pasted papers": "pasted paper",
     "digital art": "digital",
     "digital painting": "digital",
+    "digital print": "digital",
+    "oil crayon and acrylic": "oil crayon & acrylic",
+    "photo etching": "photo-etching",
+    "phoyo etching": "photo-etching",
 }
 
 def read_multiline(prompt):
@@ -118,6 +161,14 @@ def collect_notes(existing_notes):
 
 
 def init_db(conn):
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'artworks'"
+    ).fetchone() is None:
+        raise sqlite3.OperationalError(
+            "The database does not contain an artworks table. "
+            "Initialize it with the companion app before building an exhibition."
+        )
+
     conn.execute("""
         CREATE TABLE IF NOT EXISTS exhibitions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,13 +193,19 @@ def img_to_data_uri(path):
         b64 = base64.b64encode(f.read()).decode("ascii")
     return f"data:{mime};base64,{b64}"
 
+
+def _json_for_template_literal(value):
+    encoded = json.dumps(value).replace("<", "\\u003c")
+    return encoded.replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${")
+
+
 def build_wrapper(title, iv_b64, ct_b64):
     return f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title}</title>
+  <title>{escape(title)}</title>
   <style>
     body {{ margin:0; min-height:100vh; display:grid; place-items:center; background:#121413; color:#c7cfc9; font-family:system-ui,sans-serif; text-align:center; padding:24px; }}
   </style>
@@ -175,7 +232,11 @@ def build_wrapper(title, iv_b64, ct_b64):
 </html>"""
 
 def main():
-    os.makedirs(OUT_DIR, exist_ok=True)
+    if not DB_PATH.is_file():
+        raise FileNotFoundError(f"Artwork database not found: {DB_PATH}")
+
+    missing_mediums.clear()
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     init_db(conn)
 
@@ -187,7 +248,7 @@ def main():
     exts = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
     found = sorted(
         os.path.join(r, f)
-        for r, _, fs in os.walk("src/images")
+        for r, _, fs in os.walk(BASE_DIR / "src/images")
         for f in fs
         if os.path.splitext(f)[1].lower() in exts
     )
@@ -207,7 +268,7 @@ def main():
         notes = collect_notes(get_existing_notes(conn, img_path))
 
         raw_medium = medium.strip()
-        normalized_medium = " ".join(raw_medium.casefold().split())
+        normalized_medium = " ".join(raw_medium.casefold().split()).rstrip(".,;:")
         canonical_medium = MEDIUM_ALIASES.get(normalized_medium, normalized_medium)
         medium_guide = MEDIUM_GUIDES.get(canonical_medium)
         if medium_guide is None:
@@ -233,7 +294,7 @@ def main():
         """, (title, os.path.abspath(img_path), notes, now, medium, dimensions, year, slug))
 
     if missing_mediums:
-        log_filename = "missing_mediums.log"
+        log_filename = BASE_DIR / "missing_mediums.log"
         with open(log_filename, "w", encoding="utf-8") as log_file:
             log_file.write("Missing Medium Guides Log\n")
             log_file.write("=========================\n\n")
@@ -248,15 +309,16 @@ def main():
     
     if not items:
         print("No artworks added. Exiting.")
+        conn.close()
         return
 
     with open(TEMPLATE_PATH, "r", encoding="utf-8") as f:
         html = f.read()
 
     html = (html
-        .replace("{{EXHIBITION_TITLE}}", ex_title)
-        .replace("{{EXHIBITION_NOTES}}", ex_notes)
-        .replace("{{ARTWORKS_JSON}}", json.dumps(items)))
+        .replace("{{EXHIBITION_TITLE}}", escape(ex_title))
+        .replace("{{EXHIBITION_NOTES}}", escape(ex_notes))
+        .replace("{{ARTWORKS_JSON}}", _json_for_template_literal(items)))
 
     key = AESGCM.generate_key(bit_length=256)
     iv = os.urandom(12)
@@ -266,7 +328,7 @@ def main():
     iv_b64 = base64.urlsafe_b64encode(iv).decode("ascii")
     ct_b64 = base64.urlsafe_b64encode(ct).decode("ascii")
 
-    out_path = os.path.join(OUT_DIR, f"{slug}.html")
+    out_path = OUT_DIR / f"{slug}.html"
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(build_wrapper(ex_title, iv_b64, ct_b64))
 
