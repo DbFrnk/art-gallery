@@ -3,3 +3,4 @@ src/
 __pycache__/
 *.db
 missing_mediums.log
+missing_mediums.log
